@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Todos</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; color: #222; }
+    h1 { margin-bottom: 4px; }
+    .hint { color: #666; font-size: 14px; margin-top: 0; }
+    .box { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin: 16px 0; }
+    .box h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .05em; color: #888; margin: 0 0 12px; }
+    input[type="text"] { padding: 6px 8px; font-size: 15px; width: 60%; }
+    button { padding: 6px 10px; font-size: 14px; cursor: pointer; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #f0f0f0; }
+    li .text { flex: 1; }
+    li.completed .text { text-decoration: line-through; color: #aaa; }
+    .delete { background: none; border: none; color: #c33; font-size: 16px; }
+    .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; color: #555; }
+    .broken { border-color: #f0b4b4; background: #fff8f8; }
+    .renders { font-size: 12px; color: #999; }
+  </style>
+</head>
+<body>
+  <h1>Mini-Framework Todo</h1>
+  <p class="hint">
+    A framework in about 40 lines of plain JS: store → view(state) → render.
+    Companion to <code>02-problems-frameworks-solve.md</code>.
+  </p>
+
+  <!-- OUTSIDE the re-rendered area: these elements are never destroyed -->
+  <div class="box">
+    <h2>Controls (not re-rendered)</h2>
+    <form id="add-form">
+      <input type="text" id="new-todo" placeholder="What needs doing?" autocomplete="off">
+      <button>Add</button>
+    </form>
+    <p style="margin-bottom:0">
+      <label>Filter (works):
+        <input type="text" id="filter-good" placeholder="type here, works fine" autocomplete="off">
+      </label>
+    </p>
+  </div>
+
+  <!-- INSIDE the re-rendered area: everything here is rebuilt with innerHTML on every change -->
+  <div class="box broken">
+    <h2>Re-rendered area (#app), rebuilt on every state change</h2>
+    <div id="app"></div>
+  </div>
+
+  <script>
+    // ------------------------------------------------------------
+    // 1. STORE: a single source of truth that notifies subscribers
+    //    (Real-world equivalents: Redux, Zustand, Pinia, Signals)
+    // ------------------------------------------------------------
+    function createStore(initial) {
+      let state = initial;
+      const listeners = new Set();
+      return {
+        get: () => state,
+        set(update) {
+          state = { ...state, ...update };      // immutable update
+          listeners.forEach(fn => fn(state));   // notify everyone
+        },
+        subscribe(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);    // unsubscribe function
+        }
+      };
+    }
+
+    // ------------------------------------------------------------
+    // 2. ESCAPING: XSS protection
+    //    (Frameworks do this automatically for {value} / {{ value }})
+    //    Exercise: remove esc() below and add a todo containing
+    //      <img src=x onerror=alert('hacked')>
+    // ------------------------------------------------------------
+    const esc = s => String(s).replace(/[&<>"']/g, c =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    // ------------------------------------------------------------
+    // 3. VIEW: UI = f(state), a pure function from state to HTML
+    //    (Real-world equivalent: a React component / Vue template)
+    // ------------------------------------------------------------
+    let renderCount = 0;
+
+    function view({ todos, filter }) {
+      const visible = todos.filter(t => t.text.toLowerCase().includes(filter.toLowerCase()));
+      const left = todos.filter(t => !t.done).length;
+
+      return `
+        <p>
+          <label>Filter (broken):
+            <input type="text" id="filter-bad" value="${esc(filter)}"
+                   placeholder="type here: focus is lost!" autocomplete="off">
+          </label>
+        </p>
+
+        ${todos.length === 0 ? '<p><em>Nothing to do!</em></p>' : ''}
+
+        <ul>
+          ${visible.map(t => `
+            <li data-id="${t.id}" class="${t.done ? 'completed' : ''}">
+              <input type="checkbox" class="toggle" ${t.done ? 'checked' : ''}>
+              <span class="text">${esc(t.text)}</span>
+              <button class="delete" title="Delete">✕</button>
+            </li>`).join('')}
+        </ul>
+
+        <div class="footer">
+          <span>${left} item${left === 1 ? '' : 's'} left</span>
+          <span class="renders">render #${renderCount}</span>
+        </div>`;
+    }
+
+    // ------------------------------------------------------------
+    // 4. RENDER: re-draw whenever state changes
+    //    Note: innerHTML destroys and recreates every element inside #app.
+    //    That's why the "broken" filter loses focus (Problem 2).
+    // ------------------------------------------------------------
+    const store = createStore({ todos: [], filter: '' });
+    const app = document.getElementById('app');
+
+    function render(state) {
+      renderCount++;
+      app.innerHTML = view(state);
+      const left = state.todos.filter(t => !t.done).length;
+      document.title = `(${left}) Todos`;
+    }
+
+    store.subscribe(render);
+
+    // ------------------------------------------------------------
+    // 5. EVENTS: event delegation. One listener on the parent
+    //    survives every re-render because #app itself is never replaced.
+    // ------------------------------------------------------------
+    app.addEventListener('click', e => {
+      const li = e.target.closest('li');
+      if (!li) return;
+      const id = Number(li.dataset.id);
+      const { todos } = store.get();
+
+      if (e.target.matches('.toggle')) {
+        store.set({ todos: todos.map(t => t.id === id ? { ...t, done: !t.done } : t) });
+      }
+      if (e.target.matches('.delete')) {
+        store.set({ todos: todos.filter(t => t.id !== id) });
+      }
+    });
+
+    // The BROKEN filter: lives inside #app, so each keystroke re-renders
+    // and destroys the very input you're typing in.
+    app.addEventListener('input', e => {
+      if (e.target.id === 'filter-bad') {
+        store.set({ filter: e.target.value });
+      }
+    });
+
+    // The WORKING filter: lives outside #app, so it is never destroyed.
+    // (This works here, but it's not a general solution: real apps have
+    //  inputs inside lists, forms, and components that must re-render.)
+    document.getElementById('filter-good').addEventListener('input', e => {
+      store.set({ filter: e.target.value });
+    });
+
+    // Adding todos (form is outside #app)
+    document.getElementById('add-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = document.getElementById('new-todo');
+      const text = input.value.trim();
+      if (!text) return;
+      const { todos } = store.get();
+      store.set({ todos: [...todos, { id: Date.now(), text, done: false }] });
+      input.value = '';
+    });
+
+    // ------------------------------------------------------------
+    // Initial state: actions only change state; the UI follows
+    // ------------------------------------------------------------
+    store.set({
+      todos: [
+        { id: 1, text: 'Learn the DOM', done: true },
+        { id: 2, text: 'Build a mini-framework', done: false },
+        { id: 3, text: 'Type in the broken filter and watch focus disappear', done: false }
+      ]
+    });
+  </script>
+</body>
+</html>
